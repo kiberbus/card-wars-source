@@ -11,6 +11,8 @@ const WoodUI = preload("res://scripts/ui/wood_ui.gd")
 const FitCenter = preload("res://scripts/ui/fit_center.gd")
 const Phone = preload("res://scripts/ui/phone.gd")
 const Leaderboard = preload("res://scripts/ui/main/leaderboard.gd")
+const RankBubbles = preload("res://scripts/ui/main/rank_bubbles.gd")
+const Avatar = preload("res://scripts/net/avatar.gd")
 
 const RANK_COLORS := [Color(0.85, 0.55, 0.32), Color(0.78, 0.82, 0.88), Color(1.0, 0.8, 0.3), Color(0.5, 0.88, 1.0)]
 const GREY := Color(0.5, 0.5, 0.52)
@@ -22,10 +24,14 @@ const DRAFT_COLS := 8
 const DRAFT_COLS_PHONE := 11        # a phone: two rows, the whole draft on the screen without scrolling
 const TILE := Vector2(96, 132)
 const TILE_PHONE := Vector2(82, 113)  # a phone: 11 of them across the screen at the full scale
+const BUBBLES_ASK := {"op": "r_top", "n": 20}   # the top for the bubbles (rows of one game drop out)
+const BUBBLES_EVERY := 60.0           # seconds between two asks while the rank window is open
+const BUBBLES_RETRY := 5.0            # seconds to the next ask while none has been answered
 
 var m: Main
 var _root: Control = null           # the rank window or the quick game window
 var _rank_ui := {}                  # its labels: "name", "bar", "points", "record", "season", "find", "soon"
+var _bubbles: RankBubbles = null    # the top 10 floating behind the rank window (rank_bubbles.gd)
 var _search: Control = null         # the search overlay
 var _search_kind := ""              # "rank", or "q2" / "q3" / "q4" (the quick game of so many players)
 var _search_t0 := 0
@@ -113,6 +119,7 @@ func _close_window() -> void:
 		m._close_overlay(_root)
 	_root = null
 	_rank_ui = {}
+	_bubbles = null
 
 
 func _back_button(v: Control) -> void:
@@ -128,6 +135,17 @@ func show_rank() -> void:
 	if _need_account():
 		return
 	var v := _window("Рейтинг")
+	# The avatars of the top 10 float behind everything of the window (the panel's first child).
+	_bubbles = RankBubbles.new()
+	v.get_parent().add_child(_bubbles)
+	v.get_parent().move_child(_bubbles, 0)
+	v.get_parent().add_child(_bubbles.clouds)          # the phrases' clouds over the text
+	_bubbles.my_nick = m.account.nick
+	_bubbles.set_my_phrase(String(m._load_setting("rank", "phrase", "")))
+	var root := _root
+	_bubbles.blocked = func() -> bool: return _top_overlay() != root
+	_bubbles.edit_phrase.connect(_edit_phrase)
+	_bubbles_loop(_root)
 	var name_l := WoodUI.label("…", 48, Color.WHITE, 10)
 	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(name_l)
@@ -228,6 +246,109 @@ func show_rank() -> void:
 	var answer: Dictionary = await m.social.ask({"op": "r_me"})
 	if answer.get("op") == "r_me":
 		_fill_rank(answer)
+
+
+## The top for the bubbles: asked when the window opens and every BUBBLES_EVERY seconds while it is
+## open (the leaderboard window over it brings its own table: bubbles_from).
+func _bubbles_loop(root: Control) -> void:
+	var tree := m.get_tree()
+	var have := false
+	while root == _root and is_instance_valid(root):
+		if not leaderboard.is_open():
+			var answer: Dictionary = await m.social.ask(BUBBLES_ASK)
+			if root != _root or not is_instance_valid(root):
+				return
+			if answer.get("op") == "r_top":
+				have = true
+				bubbles_from(Leaderboard.table(answer))
+		# No answer yet (the link was down or slow): again soon, then once a minute.
+		await tree.create_timer(BUBBLES_EVERY if have else BUBBLES_RETRY).timeout
+
+
+## The window on top of all (closing ones, which take no clicks, do not count).
+func _top_overlay() -> Control:
+	for i in range(m.overlay.get_child_count() - 1, -1, -1):
+		var c := m.overlay.get_child(i) as Control
+		if c != null and c.visible and c.mouse_filter != Control.MOUSE_FILTER_IGNORE and not c.is_queued_for_deletion():
+			return c
+	return null
+
+
+## «Моя фраза»: a right click (a long press) on our own bubble. A word or two that the others see in
+## a cloud when they click our bubble.
+func _edit_phrase() -> void:
+	var root: Control = m._message_overlay("Моя фраза", "Её увидят, когда нажмут на твою аватарку")
+	var box: Control = root.get_meta("box")
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 16)
+	box.add_child(col)
+	var edit := LineEdit.new()
+	WoodUI.edit(edit, 30)
+	edit.max_length = RankBubbles.PHRASE_MAX
+	edit.placeholder_text = "Привет!"
+	edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	edit.custom_minimum_size = Vector2(420, 64)
+	edit.text = _bubbles.my_phrase if _bubbles != null and is_instance_valid(_bubbles) else ""
+	col.add_child(edit)
+	var count := WoodUI.label("", 20, UI.CREAM, 4, UI.UI_FONT)
+	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	col.add_child(count)
+	var recount := func(t: String): count.text = "%d / %d" % [t.length(), RankBubbles.PHRASE_MAX]
+	recount.call(edit.text)
+	edit.text_changed.connect(recount)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 14)
+	col.add_child(row)
+	var done := func(text):
+		if text != null:
+			_set_phrase(String(text))
+		m._close_overlay(root)
+	var save := WoodUI.button("Сохранить", UI.GREEN, 26, Vector2(200, 58))
+	save.pressed.connect(func(): done.call(edit.text))
+	edit.text_submitted.connect(func(t: String): done.call(t))
+	row.add_child(save)
+	var wipe := WoodUI.button("Очистить", UI.ORANGE, 26, Vector2(180, 58))
+	wipe.pressed.connect(func():
+		edit.clear()
+		recount.call(""))
+	row.add_child(wipe)
+	var cancel := WoodUI.button("Отмена", WoodUI.BACK, 26, Vector2(180, 58))
+	cancel.pressed.connect(func(): done.call(null))
+	row.add_child(cancel)
+	edit.grab_focus.call_deferred()
+	edit.caret_column = edit.text.length()
+
+
+## Keeps our phrase (on this PC; for the others, on the server once it can) and shows it.
+func _set_phrase(text: String) -> void:
+	var phrase := RankBubbles.clean_phrase(text)
+	m._save_setting("rank", "phrase", phrase)
+	if _bubbles != null and is_instance_valid(_bubbles):
+		_bubbles.set_my_phrase(phrase)
+	send_phrase(phrase)
+
+
+# TODO(server): the server has no phrases yet. Expected exchange (the social link, like r_top):
+#   -> {"op": "r_phrase", "text": <at most 15 letters, one line, "" clears it>}
+#   <- {"op": "s_done", "r": ""} or {"op": "s_done", "r": <reason>} (the server filters the text)
+#   and every row of r_top gets "phrase": <that text, or "" / absent>.
+# Until then nothing is sent: the phrase stays on this PC (settings.cfg [rank] phrase) and only our
+# own bubble here says it.
+func send_phrase(_text: String) -> void:
+	pass
+
+
+## The rows of the leaderboard (Leaderboard.table) to the bubbles of the open rank window.
+func bubbles_from(rows: Array) -> void:
+	if _bubbles == null or not is_instance_valid(_bubbles):
+		return
+	var top: Array = rows.slice(0, RankBubbles.TOP)
+	_bubbles.set_rows(top)
+	var b := _bubbles
+	await Avatar.fetch(m.get_tree(), m.net.relay_url, top)
+	if is_instance_valid(b):
+		b.refresh_textures()
 
 
 func _fill_rank(d: Dictionary) -> void:

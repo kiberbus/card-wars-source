@@ -52,7 +52,7 @@ static func row(d: Dictionary) -> Dictionary:
 	var l := maxi(0, int(d.get("l", 0)))
 	return {"nick": String(d.get("nick", "")), "av": String(d.get("av", "")), "st": maxi(0, int(d.get("st", 0))),
 		"pts": maxi(0, int(d.get("pts", 0))), "w": w, "l": l, "games": w + l, "rb": d.get("rb") == true,
-		"col": String(d.get("col", ""))}
+		"col": String(d.get("col", "")), "phrase": String(d.get("phrase", ""))}
 
 
 ## Whether a is above b: the higher stage, then more points, more wins, fewer losses, then the nick.
@@ -176,6 +176,10 @@ func refresh() -> void:
 		fill(answer)
 
 
+func is_open() -> bool:
+	return _root != null and is_instance_valid(_root)
+
+
 func close() -> void:
 	if _root != null and is_instance_valid(_root):
 		m._close_overlay(_root)
@@ -200,6 +204,7 @@ func fill(answer: Dictionary) -> void:
 		return
 	var nick: String = m.account.nick
 	var rows := table(answer)
+	m.ranked.bubbles_from(rows)          # the bubbles behind the rank window follow the table
 	_note.visible = rows.is_empty()
 	_note.text = "Пока никто не сыграл больше одной игры в рейтинге"
 	for r: Dictionary in rows:
