@@ -5,19 +5,31 @@ extends SceneTree
 ## on both sides, every text at least Phone.FONT_MIN units. With `pc` the same screens are shot
 ## in the PC layout (only the out-of-screen check), to see that the PC did not change.
 ##   godot --path . --resolution 2400x1080 -s res://tests/phone_ui.gd -- <output_dir> [phone|pc] [only]
-## `only`: comma separated parts to run: menus, select, builder, train, online, sandbox, game, tables.
+## `only`: comma separated parts to run: menus, select, builder, train, online, sandbox, game, bot, tables.
 ## Exit code 1 when a check fails; every problem is printed with the screen's name.
 
 const MainScene := preload("res://scenes/main.tscn")
+const Board := preload("res://scripts/ui/board.gd")
 const CardDB = preload("res://scripts/core/card_db.gd")
 const WoodUI = preload("res://scripts/ui/wood_ui.gd")
 const Phone = preload("res://scripts/ui/phone.gd")
 const Winter = preload("res://scripts/ui/winter.gd")
 const DeckShare = preload("res://scripts/net/deck_share.gd")
 
+class ReactionTestNet:
+	var team := false
+	var active := true
+	var sent: Array = []
+
+	func send(data: Dictionary) -> void:
+		sent.append(data.duplicate())
+
+
 var out_dir := "user://shots_phone"
 var phone := true
 var only: Array = []
+var _saved_reactions: Array = []
+var _had_reaction_setting := false
 var main
 var fails := 0
 var shots := 0
@@ -38,6 +50,14 @@ func _initialize() -> void:
 		# A camera cutout at the left edge and a gesture bar at the bottom, as a phone held sideways.
 		var w := DisplayServer.window_get_size()
 		Phone.fake_insets = Vector4(roundf(w.x * 0.035), 0.0, 0.0, roundf(w.y * 0.03))
+	var cfg := ConfigFile.new()
+	cfg.load(Board.REACTION_SETTINGS_PATH)
+	_had_reaction_setting = cfg.has_section_key("reactions", "disabled")
+	_saved_reactions = Board.disabled_reactions()
+	if Board.save_disabled_reactions([]) != OK:
+		push_error("Could not prepare reaction settings for UI test.")
+		quit(1)
+		return
 	main = MainScene.instantiate()
 	main.phone_layout = phone
 	root.add_child(main)
@@ -352,8 +372,22 @@ func _run() -> void:
 		await _online()
 	if _part("game"):
 		await _game()
+	if _part("bot"):
+		await _bot_reactions()
 	if _part("tables") or _part("sandbox"):
 		await _tables()
+	var restore := ConfigFile.new()
+	if restore.load(Board.REACTION_SETTINGS_PATH) != OK:
+		fails += 1
+		print("FAIL could not load reaction settings for restoration")
+	else:
+		if _had_reaction_setting:
+			restore.set_value("reactions", "disabled", _saved_reactions)
+		elif restore.has_section_key("reactions", "disabled"):
+			restore.erase_section_key("reactions", "disabled")
+		if restore.save(Board.REACTION_SETTINGS_PATH) != OK:
+			fails += 1
+			print("FAIL could not restore reaction settings")
 	print("PHONE %s shots=%d fails=%d" % ["phone" if phone else "pc", shots, fails])
 	quit(1 if fails > 0 else 0)
 
@@ -421,6 +455,7 @@ func _menus() -> void:
 	main.show_settings()
 	await _wait(0.5)
 	await _check("settings")
+	await _reaction_settings_checks()
 	await _close_overlays()
 	if phone:
 		await _pc_look()
@@ -700,6 +735,7 @@ func _game() -> void:
 	await _wait(1.0)
 	await _check("board_start")
 	var b = main.board
+	await _reaction_checks(b, true)
 	# Watchers of our match: their number in the corner, the list under it when pressed.
 	b.set_spectators(["gerk", "BrownBubbles", "Длинный_ник_зрителя"])
 	b._spec_button.pressed.emit()
@@ -725,6 +761,9 @@ func _game() -> void:
 	main.show_pause()
 	await _wait(0.5)
 	await _check("pause")
+	_press(main.overlay, "Настройки")
+	await _wait(0.5)
+	await _reaction_settings_checks(b)
 	await _close_overlays()
 	main._on_game_over(0)
 	await _wait(1.6)
@@ -732,6 +771,275 @@ func _game() -> void:
 	await _close_overlays()
 	main.show_title()
 	await _wait(0.5)
+
+
+func _reaction_checks(b: Control, test_tap := false) -> void:
+	var previous_net = b.net
+	var previous_agent: Object = b.ai_agent
+	var previous_player: int = b.local_player
+	var previous_chat_visible: bool = b.chat_button.visible
+	var previous_send_ms: int = b._reaction_last_send_ms
+	var previous_receive_ms: int = b._reaction_last_receive_ms
+	var previous_panel_position: Vector2 = b.hero_ui["bottom"]["panel"].position
+	var fake := ReactionTestNet.new()
+	b.net = fake
+	b.local_player = 0
+	b.chat_button.visible = true
+	b._refresh_reaction_visibility()
+
+	var panel: Control = b.hero_ui["bottom"]["panel"]
+	var info: Label = b.hero_ui["bottom"]["info"]
+	var widest := 0.0
+	for line in info.text.split("\n"):
+		widest = maxf(widest, info.label_settings.font.get_string_size(
+			line, HORIZONTAL_ALIGNMENT_LEFT, -1, info.label_settings.font_size).x)
+	var icon: Button = b._reaction_button_icon
+	var icon_rect := Rect2(b.reaction_button.position + icon.position, icon.size)
+	var info_right: float = panel.position.x + info.position.x + widest
+	if not b.reaction_button.visible or not panel.position.is_equal_approx(previous_panel_position) \
+			or not Rect2(panel.position, panel.size).encloses(icon_rect) or icon_rect.position.x < info_right:
+		fails += 1
+		problems["reaction_layout"] = ["the button is outside the panel or covers the card counts"]
+		print("FAIL reaction_layout: icon=%s info_right=%s" % [icon_rect, info_right])
+	else:
+		print("OK   reaction_layout")
+
+	b._send_reaction("like")
+	b._send_reaction("love")
+	b._send_reaction("invalid")
+	var send_ok := fake.sent.size() == 1
+	if send_ok:
+		var sent: Dictionary = fake.sent[0]
+		send_ok = sent.get("t") == "reaction" and sent.get("id") == "like"
+	if not send_ok:
+		fails += 1
+		problems["reaction_send"] = ["invalid or cooldown-limited reactions were sent"]
+		print("FAIL reaction_send")
+	else:
+		print("OK   reaction_send")
+
+	b.net_receive({"t": "reaction", "id": "wow"})
+	b.net_receive({"t": "reaction", "id": "laugh"})
+	var remote_view: Dictionary = b._reaction_views["top"]
+	if not remote_view["panel"].visible or remote_view["label"].text != "😮" \
+			or remote_view["panel"].size != Vector2(112, 112):
+		fails += 1
+		problems["reaction_receive"] = ["valid remote reaction was not displayed or cooldown was ignored"]
+		print("FAIL reaction_receive")
+	else:
+		print("OK   reaction_receive")
+
+	b._reaction_last_receive_ms = -1000000
+	b.net_receive({"t": "reaction", "id": "sticker_wave"})
+	await process_frame
+	var safe := (Phone.safe_window_rect() if phone else Rect2(Vector2.ZERO, Vector2(DisplayServer.window_get_size()))).grow(2.0)
+	var expected_image_size := Vector2(204, 204) if phone else Vector2(408, 408)
+	if remote_view["image"].size != expected_image_size or not safe.encloses(_px(remote_view["image"])):
+		fails += 1
+		problems["reaction_remote_size"] = ["the remote sticker has the wrong size or leaves the screen"]
+		print("FAIL reaction_remote_size: ", _px(remote_view["image"]), " safe=", safe)
+	else:
+		print("OK   reaction_remote_size")
+
+	b.net = null
+	b.ai_agent = RefCounted.new()
+	b._reaction_last_send_ms = -1000000
+	b._refresh_reaction_visibility()
+	b._send_reaction("sad")
+	var local_view: Dictionary = b._reaction_views["bottom"]
+	if not b.reaction_button.visible or b.reaction_button.disabled or not local_view["panel"].visible \
+			or local_view["label"].text != "😢":
+		fails += 1
+		problems["reaction_vs_bot"] = ["a local reaction could not be used against a bot"]
+		print("FAIL reaction_vs_bot")
+	else:
+		print("OK   reaction_vs_bot")
+
+	b._reaction_last_send_ms = -1000000
+	b._send_reaction("sticker_wave")
+	if not local_view["panel"].visible or not local_view["image"].visible or b._sticker_frames["sticker_wave"].size() != 24:
+		fails += 1
+		problems["reaction_sticker"] = ["the animated sticker did not load for a bot match"]
+		print("FAIL reaction_sticker")
+	else:
+		print("OK   reaction_sticker")
+
+	if test_tap:
+		await _finger_tap(icon)
+		if not b.reaction_picker.visible:
+			fails += 1
+			problems["reaction_tap"] = ["tapping the button did not open the picker"]
+			print("FAIL reaction_tap")
+		else:
+			print("OK   reaction_tap")
+	else:
+		b.reaction_button.pressed.emit()
+	await _check("reaction_picker")
+	if test_tap:
+		b._reaction_last_send_ms = -1000000
+		await _finger_tap(b._reaction_sticker_icons["sticker_wave"])
+		if b.reaction_picker.visible or local_view["sticker"] != "sticker_wave":
+			fails += 1
+			problems["reaction_sticker_tap"] = ["the new sticker could not be selected"]
+			print("FAIL reaction_sticker_tap")
+		else:
+			print("OK   reaction_sticker_tap")
+		if local_view["image"].size != expected_image_size or not safe.encloses(_px(local_view["image"])):
+			fails += 1
+			problems["reaction_sticker_bounds"] = ["the enlarged sticker leaves the safe screen area"]
+			print("FAIL reaction_sticker_bounds: ", _px(local_view["image"]), " safe=", safe)
+		else:
+			print("OK   reaction_sticker_bounds")
+		await _check("reaction_sticker_large")
+		b.net = fake
+		b.ai_agent = null
+		var missed: Array[String] = []
+		for i in b._reaction_grid.get_child_count():
+			var reaction_id: String = b._reaction_grid.get_child(i).get_meta("reaction_id")
+			var previous_sent := fake.sent.size()
+			b._reaction_last_send_ms = -1000000
+			b.reaction_picker.show()
+			b._place_reaction_picker()
+			await process_frame
+			await _finger_tap(b._reaction_grid.get_child(i))
+			if fake.sent.size() != previous_sent + 1 or fake.sent.back().get("id") != reaction_id \
+					or b.reaction_picker.visible:
+				missed.append(reaction_id)
+		if not missed.is_empty():
+			fails += 1
+			problems["reaction_all_buttons"] = missed
+			print("FAIL reaction_all_buttons: ", missed)
+		else:
+			print("OK   reaction_all_buttons")
+		b.net = null
+		b.ai_agent = RefCounted.new()
+		b._reaction_last_send_ms = -1000000
+		b.reaction_picker.show()
+		b._place_reaction_picker()
+		await process_frame
+		await _finger_tap(b._reaction_sticker_icons["sticker_wave"])
+		if b.reaction_picker.visible or local_view["sticker"] != "sticker_wave":
+			fails += 1
+			problems["reaction_wave_tap"] = ["the waving sticker could not be selected"]
+			print("FAIL reaction_wave_tap")
+		else:
+			print("OK   reaction_wave_tap")
+		b.set_process(false)
+		b._tick_reactions(0.2)
+		await _check("reaction_wave")
+		b.set_process(true)
+		b._reaction_last_send_ms = -1000000
+		b.reaction_picker.show()
+		b._place_reaction_picker()
+		await process_frame
+		await _finger_tap(b._reaction_sticker_icons["sticker_scythe"])
+		if b.reaction_picker.visible or local_view["sticker"] != "sticker_scythe":
+			fails += 1
+			problems["reaction_scythe_tap"] = ["the scythe could not be selected"]
+			print("FAIL reaction_scythe_tap")
+		else:
+			print("OK   reaction_scythe_tap")
+		b.set_process(false)
+		b._tick_reactions(0.2)
+		await _check("reaction_scythe_swing")
+		b.set_process(true)
+	b.reaction_picker.hide()
+	for view: Dictionary in b._reaction_views.values():
+		view["panel"].hide()
+	b.net = previous_net
+	b.ai_agent = previous_agent
+	b.local_player = previous_player
+	b.chat_button.visible = previous_chat_visible
+	b._reaction_last_send_ms = previous_send_ms
+	b._reaction_last_receive_ms = previous_receive_ms
+	b._refresh_reaction_visibility()
+	if not b.hero_ui["bottom"]["panel"].position.is_equal_approx(previous_panel_position):
+		fails += 1
+		problems["reaction_restore"] = ["the player's panel did not return to its original position"]
+		print("FAIL reaction_restore")
+	else:
+		print("OK   reaction_restore")
+
+
+func _bot_reactions() -> void:
+	main.start_ai_game(["finn", "jake"])
+	for i in 150:
+		if main.board != null and main.board.ai_agent != null:
+			break
+		await _wait(0.1)
+	if main.board == null or main.board.ai_agent == null:
+		fails += 1
+		print("FAIL bot_start: bot match did not start")
+		return
+	if not main.board.reaction_button.visible:
+		fails += 1
+		print("FAIL bot_start: reaction button is hidden")
+		return
+	print("OK   bot_start")
+	await _reaction_checks(main.board)
+
+
+func _reaction_settings_checks(board = null) -> void:
+	var original: Array = main.Board.disabled_reactions()
+	var cfg := ConfigFile.new()
+	cfg.load(main.Board.REACTION_SETTINGS_PATH)
+	var had_setting := cfg.has_section_key("reactions", "disabled")
+	_settings_button("Реакции в бою").pressed.emit()
+	await _wait(0.5)
+	await _check("reaction_settings")
+	var buttons := {}
+	for b: Button in main.overlay.find_children("*", "Button", true, false):
+		if b.is_visible_in_tree() and b.has_meta("reaction_id"):
+			buttons[b.get_meta("reaction_id")] = b
+	var errors: Array[String] = []
+	for b: Button in buttons.values():
+		var icon := b.get_node_or_null("StickerIcon") as TextureRect
+		if icon != null and not Rect2(Vector2.ZERO, b.size).encloses(Rect2(icon.position, icon.size)):
+			errors.append("sticker icon leaves button: " + str(b.get_meta("reaction_id")))
+	for id in ["like", "sticker_scythe", "sticker_wave"]:
+		if not buttons.has(id):
+			errors.append("missing " + id)
+			continue
+		await _finger_tap(buttons[id])
+		var current: Array = main.Board.disabled_reactions()
+		if current.has(id) == original.has(id):
+			errors.append("tap did not toggle " + id)
+		if board != null:
+			for b: Button in board._reaction_grid.get_children():
+				if b.get_meta("reaction_id") == id and b.visible == current.has(id):
+					errors.append("board did not update " + id)
+		await _finger_tap(buttons[id])
+		if main.Board.disabled_reactions().has(id) != original.has(id):
+			errors.append("second tap did not restore " + id)
+	if not errors.is_empty():
+		fails += 1
+		problems["reaction_settings_toggle"] = errors
+		print("FAIL reaction_settings_toggle: ", errors)
+		if main.Board.save_disabled_reactions(original) != OK:
+			print("FAIL could not restore reaction settings")
+		if board != null:
+			board.refresh_reaction_settings()
+	else:
+		print("OK   reaction_settings_toggle")
+	if not had_setting:
+		var restore := ConfigFile.new()
+		if restore.load(main.Board.REACTION_SETTINGS_PATH) != OK:
+			fails += 1
+			print("FAIL could not load reaction settings for restoration")
+		else:
+			restore.erase_section_key("reactions", "disabled")
+			if restore.save(main.Board.REACTION_SETTINGS_PATH) != OK:
+				fails += 1
+				print("FAIL could not restore reaction settings")
+	_settings_button("Назад").pressed.emit()
+	await _wait(0.5)
+	var returned := false
+	for b: Button in main.overlay.find_children("*", "Button", true, false):
+		if b.text == "Реакции в бою" and b.is_visible_in_tree() and b.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+			returned = true
+	if not returned:
+		fails += 1
+		print("FAIL reaction_settings_back")
 
 
 ## The tables of every mode, filled with cards through the sandbox.
