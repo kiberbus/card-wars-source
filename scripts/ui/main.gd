@@ -46,6 +46,7 @@ const TouchInput = preload("res://scripts/ui/touch_input.gd")
 const FitCenter = preload("res://scripts/ui/fit_center.gd")
 const Phone = preload("res://scripts/ui/phone.gd")
 const HeroSelect = preload("res://scripts/ui/main/hero_select.gd")
+const ModeArt = preload("res://scripts/ui/main/mode_art.gd")
 const TrainMenu = preload("res://scripts/ui/main/train_menu.gd")
 const Lobby = preload("res://scripts/ui/main/lobby.gd")
 const Watch = preload("res://scripts/ui/main/watch.gd")
@@ -248,6 +249,8 @@ func _ready() -> void:
 		WoodUI.font_scale = 1.0
 	if phone_device and bool(_load_setting("ui", "pc_look", false)):
 		phone_layout = false
+	if "--phone" in OS.get_cmdline_user_args():
+		phone_layout = true        # the phone's menus and table in a window of a PC, for a look at them
 	Phone.active = phone_layout
 	if not zooms().has(ui_zoom):
 		ui_zoom = 1.0
@@ -330,6 +333,7 @@ func _warm_up() -> void:
 				paths.append("res://assets/lands/%s_%d%s.png" % [kind, i, suffix])
 	for id: String in CardDB.hero_card_ids():
 		paths.append(CardDB.hero_thumb(id))
+	paths.append_array([ModeArt.Scenes.HEROES, ModeArt.Scenes.MUGS])
 	for path: String in paths:
 		if not ResourceLoader.has_cached(path) and ResourceLoader.load_threaded_request(path) == OK:
 			_warming.append(path)
@@ -522,7 +526,8 @@ func show_title() -> void:
 	buttons.add_theme_constant_override("separation", 14)
 	mat.add_child(buttons)
 	# A phone: the column fits the screen's height between the corners, at full size.
-	var bw := 470.0 if phone_layout else 520.0
+	# A phone: narrower on a short screen, the corner buttons stand beside it.
+	var bw := clampf(title_root.size.x / WoodUI.font_scale - 448.0, 340.0, 470.0) if phone_layout else 520.0
 	var bh := 62.0 if phone_layout else 76.0
 	if phone_layout:
 		column.add_theme_constant_override("separation", 6)
@@ -545,9 +550,11 @@ func show_title() -> void:
 	version.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 8)
 	version.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	version.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	version.name = "Version"
 	title_root.add_child(version)
 	# The bottom left corner: our Discord over the report button.
 	var corner := VBoxContainer.new()
+	corner.name = "Corner"
 	corner.add_theme_constant_override("separation", 10)
 	corner.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 8)
 	corner.grow_vertical = Control.GROW_DIRECTION_BEGIN
@@ -584,10 +591,8 @@ func _fit_title_column() -> void:
 	var band := 84.0 * WoodUI.font_scale
 	var area := Rect2(0.0, band, title_root.size.x, title_root.size.y - 2.0 * band)
 	if phone_layout:
-		# The account, the report button and the players online stay in the corners, at the sides
-		# of the column: it takes the whole height between them.
-		var side := 230.0 * WoodUI.font_scale
-		area = Rect2(side, 0.0, maxf(1.0, title_root.size.x - 2.0 * side), title_root.size.y)
+		_fit_title_phone(column)
+		return
 	var need := column.get_combined_minimum_size()
 	var k := minf(1.0, minf(area.size.x / maxf(need.x, 1.0), area.size.y / maxf(need.y, 1.0)))
 	column.size = need
@@ -595,7 +600,44 @@ func _fit_title_column() -> void:
 	column.position = (area.get_center() - need * k * 0.5).floor()
 
 
-## «Играть»: the games, each a card on the felt. Back leads to the main menu.
+## A phone: the title under the account and the players online, the mat with the buttons between
+## the buttons of the bottom corners, which take the width it leaves (more of them just stack up).
+func _fit_title_phone(column: Control) -> void:
+	var room := title_root.size
+	var need := column.get_combined_minimum_size()
+	var mat_w: float = column.get_child(1).get_combined_minimum_size().x
+	var top := 0.0
+	if _account_chip != null and is_instance_valid(_account_chip):
+		top = _account_chip.position.y + _account_chip.get_combined_minimum_size().y
+	var tall := maxf((room.y - top) / need.y, minf(0.8 / WoodUI.font_scale, room.y / need.y))     # smaller than this: over the top row
+	var k := minf(minf(1.0, tall), minf(room.x / need.x, (room.x - 380.0) / mat_w))
+	top = minf(top, room.y - need.y * k)
+	column.size = need
+	column.scale = Vector2.ONE * k
+	column.position = Vector2((room.x - need.x * k) * 0.5, top + (room.y - top - need.y * k) * 0.5).floor()
+	var side := floorf((room.x - mat_w * k) * 0.5 - 14.0)
+	var corner: Control = title_root.get_node("Corner")
+	for b: Button in corner.find_children("*", "Button", false, false):
+		if not b.has_meta("fit_font"):
+			WoodUI.fit_text(b)
+		b.custom_minimum_size.x = minf(290.0 * WoodUI.font_scale, side)
+	corner.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 0)
+	var version: Label = title_root.get_node("Version")
+	if not version.has_meta("fit_font"):
+		WoodUI.fit_text(version)
+		version.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	version.custom_minimum_size.x = side
+	version.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE, 0)
+
+
+## The width of a window's inside: `want`, or what the screen has (a window wider than the screen is
+## scaled down whole, its buttons with it).
+func room_w(want: float) -> float:
+	return minf(want, FitCenter.safe_rect(self).size.x - _panel_box().get_minimum_size().x)
+
+
+## «Играть»: the three main games as big cards, the others in two groups of small ones under them.
+## Back leads to the main menu.
 func show_play_menu() -> void:
 	if _overlay_open:
 		return
@@ -621,28 +663,69 @@ func show_play_menu() -> void:
 		_close_overlay(root)
 		what.call()
 	var modes := [
-		["Рейтинг", Color(0.85, 0.66, 0.2), ["fionna", "marceline", "lich"], ranked.show_rank],
-		["Быстрая игра", Color(0.3, 0.72, 0.5), ["jake", "finn"], ranked.show_quick],
-		["Бесконечный поезд", RUN_COLOR, ["@res://assets/run/wagon.png"], open_run],
-		["Против ИИ", UI.ORANGE, ["finn", "bmo"], func(): show_hero_select("ai")],
-		["На одном устройстве", UI.RED, ["finn", "jake"], func(): show_hero_select("hotseat")],
-		["По сети", UI.GREEN, ["marceline", "pb", "lsp"], show_net_lobby],
-		["2 на 2", UI.BLUE, ["finn", "jake", "bmo", "marceline"], func(): show_hero_select("teams")],
-		["На троих", Color(0.95, 0.55, 0.2), ["finn", "jake", "bmo"], func(): show_hero_select("three")],
-		["ИИ против ИИ", Color(0.2, 0.7, 0.65), ["ice_king", "lich"], func(): show_hero_select("aivsai")],
-		["Реплеи", UI.PURPLE, ["", "", ""], show_replays],
-		["Наблюдать", Color(0.9, 0.72, 0.25), ["ice_king", "gunter"], watch.show_watch],
-		["Песочница", Color(0.62, 0.5, 0.85), ["bmo", "prismo"], sandbox_start.show_tables],
+		["Рейтинг", Color(0.85, 0.66, 0.2), ranked.show_rank],
+		["Быстрая игра", Color(0.3, 0.72, 0.5), ranked.show_quick],
+		["Бесконечный поезд", RUN_COLOR, open_run],
 	]
-	var row: HBoxContainer = null
-	for i in modes.size():
-		if i == 0 or i == 6:
-			row = HBoxContainer.new()
-			row.alignment = BoxContainer.ALIGNMENT_CENTER
-			row.add_theme_constant_override("separation", 10 if phone_layout else 18)
-			v.add_child(row)
-		var m: Array = modes[i]
-		row.add_child(_mode_tile(m[0], m[1], m[2], open.bind(m[3])))
+	# The small groups: the name, the part of the width, the rows of games (the last number: the
+	# game's part of its row).
+	var groups := [
+		["С друзьями и против ИИ", 1.3, [[
+			["Против ИИ", UI.ORANGE, func(): show_hero_select("ai"), 1.0],
+			["По сети", UI.GREEN, show_net_lobby, 1.0],
+		], [
+			["2 на 2", UI.BLUE, func(): show_hero_select("teams"), 1.0],
+			["На троих", Color(0.95, 0.55, 0.2), func(): show_hero_select("three"), 1.0],
+			["На одном устройстве", UI.RED, func(): show_hero_select("hotseat"), 1.2],
+		]]],
+		["Посмотреть и попробовать", 1.0, [[
+			["Наблюдать", Color(0.9, 0.72, 0.25), watch.show_watch, 1.0],
+			["Реплеи", UI.PURPLE, show_replays, 1.0],
+		], [
+			["ИИ против ИИ", Color(0.2, 0.7, 0.65), func(): show_hero_select("aivsai"), 1.0],
+			["Песочница", Color(0.62, 0.5, 0.85), sandbox_start.show_tables, 1.0],
+		]]],
+	]
+	var gap := 10 if phone_layout else 18
+	var width := room_w(1130.0 if phone_layout else 1360.0 * WoodUI.font_scale)
+	var big := HBoxContainer.new()
+	big.custom_minimum_size.x = width
+	big.add_theme_constant_override("separation", gap)
+	v.add_child(big)
+	# A phone: the big cards take the height the rest leaves.
+	var big_h := 280.0 * WoodUI.font_scale
+	if phone_layout:
+		big_h = clampf(FitCenter.safe_rect(self).size.y - 244.0 - 56.0 * WoodUI.font_scale, 130.0, 220.0)
+	for m: Array in modes:
+		var tile := _mode_tile(m[0], m[1], open.bind(m[2]))
+		tile.custom_minimum_size.y = big_h
+		tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		big.add_child(tile)
+	var small := HBoxContainer.new()
+	small.add_theme_constant_override("separation", gap)
+	v.add_child(small)
+	for g: Array in groups:
+		var box := PanelContainer.new()
+		box.add_theme_stylebox_override("panel", WoodUI.inset(String(g[0]).hash() % 50, 10 if phone_layout else 16, 8 if phone_layout else 14))
+		box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.size_flags_stretch_ratio = g[1]
+		small.add_child(box)
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", 6 if phone_layout else 12)
+		box.add_child(col)
+		var head := WoodUI.label(g[0], 17 if phone_layout else 24, UI.CREAM, 5)
+		head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		head.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		col.add_child(head)
+		for games: Array in g[2]:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 8 if phone_layout else 12)
+			col.add_child(row)
+			for m: Array in games:
+				var tile := _mode_tile(m[0], m[1], open.bind(m[2]), true)
+				tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				tile.size_flags_stretch_ratio = m[3]
+				row.add_child(tile)
 	if not phone_layout:
 		v.add_child(back)
 	_pop_in(v)
@@ -661,11 +744,11 @@ func _back_to_play() -> void:
 		show_play_menu()
 
 
-## A game of the «Играть» menu: a paper card with a fan of hero cards (a picture "@path",
-## "" a card back) and the name of the game over a stroke of its colour.
-func _mode_tile(text: String, color: Color, cards: Array, on_press: Callable) -> Button:
+## A game of the «Играть» menu: its living scene over the whole tile (mode_art.gd) and its name on
+## a paper tag. `small`: a low one. Its width comes from its row.
+func _mode_tile(text: String, color: Color, on_press: Callable, small := false) -> Button:
 	var b := Button.new()
-	b.custom_minimum_size = (Vector2(172, 196) if phone_layout else Vector2(236, 262)) * WoodUI.font_scale
+	b.custom_minimum_size.y = 0.0 if not small else (Phone.TOUCH if phone_layout else 128.0 * WoodUI.font_scale)
 	b.focus_mode = Control.FOCUS_NONE
 	var seed := text.hash() % 61
 	for st in ["normal", "hover", "pressed"]:
@@ -680,54 +763,18 @@ func _mode_tile(text: String, color: Color, cards: Array, on_press: Callable) ->
 	b.pressed.connect(func():
 		UI.sfx("press")
 		on_press.call())
-	var v := VBoxContainer.new()
-	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 12)
-	v.add_theme_constant_override("separation", 4)
-	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	b.add_child(v)
-	var pic := Control.new()
-	pic.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	v.add_child(pic)
-	var fan: Array[Control] = []
-	for id: String in cards:
-		var r: TextureRect
-		if id.begins_with("@") or id == "":
-			r = TextureRect.new()
-			r.texture = load(id.substr(1)) if id != "" else CardBacks.texture()
-			r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		else:
-			r = _hero_card_rect(id, Vector2(112, 154))
-			r.custom_minimum_size = Vector2.ZERO     # the fan sizes it to the picture (a phone's tile is small)
-		pic.add_child(r)
-		fan.append(r)
-	# The cards fan out from the bottom of the picture; the picture of the train fills it.
-	pic.resized.connect(func():
-		var n := fan.size()
-		for k in n:
-			var r: Control = fan[k]
-			if cards[k].begins_with("@"):
-				r.position = Vector2.ZERO
-				r.size = pic.size
-				continue
-			var h := minf(pic.size.y * 0.92, pic.size.x * 0.56 / 0.727)
-			r.size = Vector2(h * 0.727, h)
-			var t := 0.0 if n == 1 else (k / float(n - 1)) * 2.0 - 1.0
-			r.pivot_offset = Vector2(r.size.x * 0.5, r.size.y)
-			r.rotation_degrees = t * (6.0 + 3.0 * n)
-			r.position = Vector2(pic.size.x * 0.5 - r.size.x * 0.5 + t * pic.size.x * (0.1 + 0.03 * n), pic.size.y - r.size.y))
-	var name_size := 20 if phone_layout else 25
+	var name_size := (16 if phone_layout else 23) if small else (22 if phone_layout else 30)
 	var name_l := WoodUI.text(text, name_size, WoodUI.INK, true)
 	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	name_l.custom_minimum_size = Vector2(0, WoodUI.fs(name_size) * 2.7)
-	v.add_child(name_l)
-	var line := WoodUI.squiggle(WoodUI.tone(color), 120)
-	line.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	v.add_child(line)
+	if small:
+		name_l.label_settings.line_spacing = -ceilf(name_size * 0.4)
+	WoodUI.fit_text(name_l)
+	var line: Control = null
+	if not small and not phone_layout:
+		line = ModeArt.wave(WoodUI.tone(color))
+		line.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	ModeArt.dress(b, text, name_l, small, line)
 	b.set_meta("game", text)
 	Winter.cap(b, seed)
 	return b
@@ -773,7 +820,8 @@ func show_settings() -> void:
 		v.add_child(grid)
 		left = grid
 		right = grid
-		bsize = Vector2(340, Phone.TOUCH)
+		# Three of them fit the screen: a wider window would be scaled down, its buttons with it.
+		bsize = Vector2(floorf((room_w(1044.0 * WoodUI.font_scale) - 24.0) / 3.0), Phone.TOUCH) / WoodUI.font_scale
 	else:
 		v.add_child(_volume_row())
 		v.add_child(_volume_row(true))
@@ -886,6 +934,9 @@ func show_settings() -> void:
 			_close_overlay(root)
 			show_gamepad())
 		right.add_child(pad_b)
+	# «Звук кнопок: …» and the others keep their width whatever they say.
+	for b: Button in left.find_children("*", "Button", false, false) + (right.find_children("*", "Button", false, false) if right != left else []):
+		WoodUI.fit_text(b)
 	if not phone_layout:
 		close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		v.add_child(close)
@@ -911,6 +962,8 @@ func show_gamepad() -> void:
 		pad.capture = Callable()
 		_close_overlay(root)
 		show_settings())
+	# A phone: three pairs side by side, so all of it is on the screen at once.
+	var pair_w := floorf((room_w(1000.0) - 5.0 * 10.0) / 3.0)
 	if phone_layout:
 		v.add_child(_phone_header("Геймпад", close))
 	else:
@@ -919,25 +972,32 @@ func show_gamepad() -> void:
 	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(name_l)
 	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 16)
+	grid.columns = 6 if phone_layout else 4
+	grid.add_theme_constant_override("h_separation", 10 if phone_layout else 16)
 	grid.add_theme_constant_override("v_separation", 6 if phone_layout else 8)
 	v.add_child(grid)
 	var buttons := {}
 	var refresh := func():
 		for id in buttons:
 			buttons[id].text = pad.binds_text(id)
+	var names := {}
+	var keys := {}
 	for a in pad.ACTIONS:
 		var id: String = a[0]
-		var name_t := WoodUI.text(a[1], 22)
+		var name_t := WoodUI.label(a[1], 22, UI.CREAM, 5, UI.UI_FONT)
 		name_t.custom_minimum_size.x = 230
 		name_t.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		name_t.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		grid.add_child(name_t)
 		var b := WoodUI.button(pad.binds_text(id), UI.BLUE, 20, Vector2(190, 46))
+		if phone_layout:
+			name_t.custom_minimum_size.x = floorf(pair_w * 0.5)
+			b.custom_minimum_size = Vector2(ceilf(pair_w * 0.5), Phone.TOUCH)
+			WoodUI.fit_text(name_t, Phone.FONT_MIN, 2, 19, names)
+		WoodUI.fit_text(b, Phone.FONT_MIN, 1, 0, keys)
 		buttons[id] = b
 		b.pressed.connect(func():
-			b.text = "Нажми кнопку"
+			b.text = "Нажми" if phone_layout else "Нажми кнопку"
 			pad.capture = func(bind: String):
 				if bind != "":
 					pad.set_bind(id, bind)
@@ -989,12 +1049,14 @@ func show_controls() -> void:
 	var refresh := func():
 		for id in buttons:
 			buttons[id].text = kn.keys_text(id)
+	var keys := {}      # the texts of the keys: one font
 	for a in kn.ACTIONS:
 		var id: String = a[0]
-		var name_l := WoodUI.text(a[1], 24)
+		var name_l := WoodUI.label(a[1], 24, UI.CREAM, 5, UI.UI_FONT)
 		name_l.custom_minimum_size.x = 250
 		grid.add_child(name_l)
-		var b := WoodUI.button(kn.keys_text(id), UI.BLUE, 20, Vector2(250, 48))
+		var b := WoodUI.button(kn.keys_text(id), UI.BLUE, 20, Vector2(350, 48))
+		WoodUI.fit_text(b, 13, 1, 0, keys)
 		buttons[id] = b
 		b.pressed.connect(func():
 			b.text = "Нажми клавишу"
@@ -1063,11 +1125,15 @@ func _pick_background(done: Callable) -> void:
 		pic.texture_normal = load(path)
 		pic.ignore_texture_size = true
 		pic.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_COVERED
-		pic.custom_minimum_size = Vector2(196, 110) if phone_layout else Vector2(288, 162)
+		pic.custom_minimum_size = Vector2(288, 162)
+		if phone_layout:
+			var w := floorf((room_w(1036.0) - 4.0 * 14.0) / 5.0)      # five in a row fill the screen
+			pic.custom_minimum_size = Vector2(w, floorf(w * 0.5625))
 		pic.pressed.connect(func(): choose.call(path))
 		cell.add_child(pic)
 		var name_l := WoodUI.label(Backdrop.NAMES[i], 20, Color(1.0, 0.86, 0.35) if backdrop.pinned == path else UI.CREAM, 5, UI.UI_FONT)
 		name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		WoodUI.fit_text(name_l)
 		cell.add_child(name_l)
 	auto.pressed.connect(func(): choose.call(""))
 	if not phone_layout:
@@ -1262,10 +1328,11 @@ func show_rules() -> void:
 		text.scroll_to_line(0)
 		for j in buttons.size():
 			WoodUI.set_tab(buttons[j], j == i)
+	var tab_names := {}
 	for i in sections.size():
 		var b := WoodUI.tab(sections[i][0], 22, Vector2(tab_w - 12.0, 54))
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		WoodUI.fit_text(b, Phone.FONT_MIN, 1, 0, tab_names)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(pick.bind(i))
 		tabs.add_child(b)
@@ -2162,6 +2229,7 @@ func _run_update(root: Control, text: Label, row: Control) -> void:
 		ok.pressed.connect(func(): _close_overlay(root))
 		row.add_child(ok)
 		return
+	root.get_meta("box").custom_minimum_size = root.get_meta("box").size     # the window keeps its size
 	row.visible = false
 	text.text = "Готовим обновление…"
 	await get_tree().process_frame
@@ -2229,9 +2297,22 @@ func show_replays() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 16)
 	panel.add_child(v)
-	v.add_child(_title("Реплеи"))
+	var open := WoodUI.button("Открыть файл", UI.BLUE, 26, Vector2(280, 62))
+	var back := WoodUI.button("Назад", UI.PURPLE, 26, Vector2(220, 62))
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(1120, 620)
+	if phone_layout:
+		# A phone: both buttons in the header, the list takes the rest of the screen.
+		v.add_theme_constant_override("separation", 10)
+		for b in [open, back]:
+			b.custom_minimum_size.x = 220.0
+			WoodUI.fit_text(b)
+		var head := _phone_header("Реплеи", back, open)
+		v.add_child(head)
+		scroll.custom_minimum_size = Vector2(room_w(1120.0),
+			FitCenter.safe_rect(self).size.y - 38.0 - head.get_combined_minimum_size().y)
+	else:
+		v.add_child(_title("Реплеи"))
+		scroll.custom_minimum_size = Vector2(room_w(1120.0 * WoodUI.font_scale), 620)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(scroll)
 	var list := VBoxContainer.new()
@@ -2245,21 +2326,20 @@ func show_replays() -> void:
 		list.add_child(empty)
 	for item in saved:
 		list.add_child(_replay_row(root, item["data"]))
-	var buttons := HBoxContainer.new()
-	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 20)
-	v.add_child(buttons)
-	var open := WoodUI.button("Открыть файл", UI.BLUE, 26, Vector2(280, 62))
 	open.pressed.connect(func():
 		FileDialogs.open_file(self, "Открыть реплей", ["*.%s ; Реплей" % Replay.EXT], func(path: String):
 			_close_overlay(root)
 			open_file(path)))
-	buttons.add_child(open)
-	var back := WoodUI.button("Назад", UI.PURPLE, 26, Vector2(220, 62))
 	back.pressed.connect(func():
 		_close_overlay(root)
 		_back_to_play())
-	buttons.add_child(back)
+	if not phone_layout:
+		var buttons := HBoxContainer.new()
+		buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+		buttons.add_theme_constant_override("separation", 20)
+		v.add_child(buttons)
+		buttons.add_child(open)
+		buttons.add_child(back)
 	_pop_in(v)
 
 
@@ -2273,14 +2353,15 @@ func _replay_row(list_root: Control, d: Dictionary) -> Control:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(col)
 	var title := WoodUI.label(Replay.title(d), 28, Color.WHITE, 6)
-	title.clip_text = true
-	title.custom_minimum_size = Vector2(0, 0)
+	WoodUI.fit_text(title, Phone.FONT_MIN, 2 if phone_layout else 1, 20)
 	col.add_child(title)
 	var mode_name: String = MODE_NAMES.get(d.get("mode", ""), "")
 	if AILevels.ids().has(d.get("level")):
 		mode_name += " · " + AILevels.level(d["level"])["name"].to_lower()
 	var sub := "%s · %s · %s · ходов: %d" % [_replay_date(d), mode_name, Replay.result(d), int(d.get("turns", 0))]
-	col.add_child(WoodUI.label(sub, 20, UI.CREAM, 4, UI.UI_FONT))
+	var sub_l := WoodUI.label(sub, 20, UI.CREAM, 4, UI.UI_FONT)
+	WoodUI.fit_text(sub_l, Phone.CAPTION_MIN)
+	col.add_child(sub_l)
 	var watch := WoodUI.button("Смотреть", UI.GREEN, 24, Vector2(170, 56))
 	watch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	watch.pressed.connect(func():
@@ -2560,7 +2641,8 @@ func _volume_row(music := false) -> HBoxContainer:
 	slider.value = sfx.music_volume if music else sfx.volume
 	slider.custom_minimum_size = Vector2(260, 32) * WoodUI.font_scale
 	if phone_layout:
-		slider.custom_minimum_size = Vector2(300, Phone.TOUCH)       # the finger takes it anywhere on its height
+		# The finger takes it anywhere on its height; the two rows together are no wider than the screen.
+		slider.custom_minimum_size = Vector2(minf(300.0, (room_w(1044.0) - 24.0) * 0.5 - 14.0 - name_label.custom_minimum_size.x), Phone.TOUCH)
 	slider.focus_mode = Control.FOCUS_NONE
 	var track := UI.box(WoodUI.PAPER_DARK, 8, 3, WoodUI.INK)
 	var fill := UI.box(WoodUI.ORANGE, 8, 3, WoodUI.INK)
@@ -2591,7 +2673,9 @@ func _phone_header(text: String, back: Control, extra: Control = null) -> Contro
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	back.custom_minimum_size.x = maxf(back.custom_minimum_size.x, 200.0)
+	back.custom_minimum_size.x = clampf(back.custom_minimum_size.x, 200.0, 220.0)
+	if back is Button:
+		WoodUI.fit_text(back)
 	row.add_child(back)
 	var t := _title(text)
 	t.size_flags_horizontal = Control.SIZE_EXPAND | Control.SIZE_SHRINK_CENTER
@@ -2602,6 +2686,12 @@ func _phone_header(text: String, back: Control, extra: Control = null) -> Contro
 		right = extra
 		right.custom_minimum_size.x = maxf(right.custom_minimum_size.x, back.custom_minimum_size.x)
 	row.add_child(right)
+	# Big letters: the title takes a smaller font rather than make the window wider than the screen.
+	var title_l: Label = t.get_child(0)
+	var over := row.get_combined_minimum_size().x - room_w(INF)
+	var most := WoodUI.text_width(title_l, text) - over
+	while over > 0.0 and title_l.label_settings.font_size > 20 and WoodUI.text_width(title_l, text) > most:
+		title_l.label_settings.font_size -= 1
 	return row
 
 
@@ -2628,6 +2718,10 @@ func _message_overlay(title: String, text: String) -> Control:
 	v.add_child(_title(title))
 	var s := WoodUI.label(text, 26, UI.CREAM, 6, UI.UI_FONT)
 	s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# One width for short texts, a long one wraps: a text that changes while the window is open
+	# («Скачиваем: 7%») does not move its buttons.
+	s.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	s.custom_minimum_size.x = room_w(clampf(WoodUI.text_width(s, text) + 4.0, 540.0 * WoodUI.font_scale, 760.0 * WoodUI.font_scale))
 	v.add_child(s)
 	var box := CenterContainer.new()
 	v.add_child(box)
@@ -2922,6 +3016,8 @@ func _refresh_account_chip() -> void:
 			show_profile())
 	title_root.add_child(chip)
 	_account_chip = chip
+	if phone_layout:
+		_fit_title_column.call_deferred()
 
 
 ## The window to log in or to register; `then` is called after a successful login.
