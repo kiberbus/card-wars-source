@@ -209,7 +209,7 @@ func _build() -> void:
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	for side in ["margin_left", "margin_top", "margin_right", "margin_bottom"]:
-		margin.add_theme_constant_override(side, 18)
+		margin.add_theme_constant_override(side, 8 if Phone.active else 18)
 	add_child(margin)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 12)
@@ -229,9 +229,12 @@ func _build() -> void:
 
 
 func _header() -> Control:
+	# A phone: smaller words and narrower buttons, so the builder is not scaled down (_fill_screen).
+	var fs := 22 if Phone.active else 26
+	var kw := 0.72 if Phone.active else 1.0
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 12)
-	var back := WoodUI.button("Назад", WoodUI.VIOLET, 26, Vector2(150, 58))
+	var back := WoodUI.button("Назад", WoodUI.VIOLET, fs, Vector2(150 * kw, 58))
 	back.pressed.connect(func(): closed.emit())
 	top.add_child(back)
 	_title_tag = WoodUI.title_tag("Конструктор колоды", 30)
@@ -241,21 +244,21 @@ func _header() -> Control:
 	WoodUI.edit(_name_edit, 26)
 	_name_edit.placeholder_text = "Название колоды"
 	_name_edit.max_length = CardDB.CUSTOM_NAME_MAX
-	_name_edit.custom_minimum_size = Vector2(240, 58) * WoodUI.font_scale
+	_name_edit.custom_minimum_size = Vector2(240 * kw * kw, 58) * WoodUI.font_scale
 	_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_name_edit.text_changed.connect(func(t: String): _name = t)
 	top.add_child(_name_edit)
-	var decks := WoodUI.button("Колоды", WoodUI.BLUE, 26, Vector2(160, 58))
+	var decks := WoodUI.button("Колоды", WoodUI.BLUE, fs, Vector2(160 * kw, 58))
 	decks.pressed.connect(_show_decks)
 	top.add_child(decks)
-	var save := WoodUI.button("Сохранить", WoodUI.GO, 26, Vector2(180, 58))
+	var save := WoodUI.button("Сохранить", WoodUI.GO, fs, Vector2(180 * kw, 58))
 	save.pressed.connect(_on_save)
 	top.add_child(save)
-	var try := WoodUI.button("Песочница", WoodUI.VIOLET, 26, Vector2(180, 58))
+	var try := WoodUI.button("Песочница", WoodUI.VIOLET, fs, Vector2(180 * kw, 58))
 	try.pressed.connect(func(): sandbox_wanted.emit(_current_name(), _lands.duplicate(), _deck.duplicate(), _hero))
 	top.add_child(try)
 	if _pickable:
-		_use_btn = WoodUI.button("В колоду", WoodUI.ORANGE, 26, Vector2(180, 58))
+		_use_btn = WoodUI.button("В колоду", WoodUI.ORANGE, fs, Vector2(180 * kw, 58))
 		_use_btn.pressed.connect(_on_use)
 		top.add_child(_use_btn)
 	return top
@@ -363,7 +366,7 @@ func _pool_column() -> Control:
 	_search.clear_button_enabled = true
 	_search.custom_minimum_size = Vector2(220, 50) * WoodUI.font_scale
 	if Phone.active:
-		_search.custom_minimum_size = Vector2(280, Phone.TOUCH)
+		_search.custom_minimum_size = Vector2(150, Phone.TOUCH)     # the filters after it stay in sight
 	_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_search.text_changed.connect(func(_t: String): _apply_filter())
 	lands_bar.add_child(_search)
@@ -726,8 +729,8 @@ func _deck_row(id: String) -> Control:
 	name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_l.size_flags_vertical = Control.SIZE_FILL
 	name_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	name_l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	name_l.custom_minimum_size = Vector2(40, 0)
+	WoodUI.fit_text(name_l, Phone.CAPTION_MIN)
 	h.add_child(name_l)
 	var minus := _step_button("−", WoodUI.RED)
 	minus.pressed.connect(_add.bind(id, -1))
@@ -845,6 +848,8 @@ func _popup_list(parent: Control, list: Control, width: float, rows: int, row_h:
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	var room := maxf(row_h, size.y - 300.0 * WoodUI.font_scale)
+	if Phone.active:
+		room = size.y - 160.0 - 60.0 * WoodUI.font_scale     # the title and the buttons stay on the screen
 	scroll.custom_minimum_size = Vector2(width, minf(rows * row_h, room))
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(list)
@@ -877,7 +882,7 @@ func _saved_row(e: Dictionary) -> Control:
 	var open := WoodUI.tab(deck_name + (" · черновик" if draft else ""), 24, Vector2(0, 60))
 	WoodUI.set_tab(open, true)
 	open.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	open.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	WoodUI.fit_text(open)
 	open.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	open.pressed.connect(func():
 		_close_popup()
@@ -907,9 +912,10 @@ func _show_sets() -> void:
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
 	var w := floorf(minf(400.0 * k, (size.x - 160.0 - 10.0 * (cols - 1)) / cols))
+	var names := {}
 	for e: Array in SETS:
 		var b := WoodUI.tab(e[1], 22, Vector2(w / k, 56))
-		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		WoodUI.fit_text(b, Phone.FONT_MIN, 1, 0, names)
 		WoodUI.set_tab(b, e[0] == _set_filter)
 		var key: String = e[0]
 		b.pressed.connect(func():
@@ -1418,8 +1424,8 @@ func _hero_strip() -> Control:
 	names.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(names)
 	_hero_name = WoodUI.text("", 24, WoodUI.INK, true)
-	_hero_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hero_name.custom_minimum_size = Vector2(40, 0)
+	WoodUI.fit_text(_hero_name)
 	names.add_child(_hero_name)
 	_hero_lands = HBoxContainer.new()
 	_hero_lands.add_theme_constant_override("separation", 3)
@@ -1435,6 +1441,7 @@ func _hero_strip() -> Control:
 	_hero_text.label_settings.font = WoodUI.letters(false, WoodUI.fs(16), true)
 	_hero_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hero_text.max_lines_visible = 2
+	_hero_text.set_meta("long_text", true)       # whole in the hero list and in the big picture
 	_hero_text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hero_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(_hero_text)
@@ -1579,10 +1586,8 @@ func _hero_tile(id: String, pic_size: Vector2, tile: Vector2) -> Control:
 	name_l.label_settings.font = WoodUI.letters(true, WoodUI.fs(16), true)
 	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	name_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	name_l.max_lines_visible = 2
-	name_l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	name_l.custom_minimum_size = Vector2(pic_size.x, 0)
+	WoodUI.fit_text(name_l, Phone.CAPTION_MIN, 2, Phone.FONT_MIN)
 	name_l.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(name_l)
