@@ -37,6 +37,7 @@ const CardBacks = preload("res://scripts/ui/card_backs.gd")
 const HeroSkins = preload("res://scripts/ui/hero_skins.gd")
 const SandboxPanel = preload("res://scripts/ui/sandbox_panel.gd")
 const Phone = preload("res://scripts/ui/phone.gd")
+const LiveTable = preload("res://scripts/ui/live_table.gd")
 
 const LANES := 4
 # The table is the whole playmat (assets/ui/playmat.webp, 1800x1263) at the left of
@@ -244,6 +245,7 @@ var _revealed: Array = []          # uids opened by a «reveal»: shown face up 
 var _revealed_zone: Dictionary = {} # uid -> the zone it was opened in; it leaves the show when it moves
 var _reveal_batch := 0              # counts reveals; the newest one owns the show
 var _shake := 0.0
+var _live_table: LiveTable
 var _time := 0.0
 static var _land_tex: Dictionary = {}    # "corn_2_flipped" -> picture; read when a table first shows it
 var _symbols := {}
@@ -1287,6 +1289,8 @@ func _build_world() -> void:
 	table.z_index = -20
 	world.add_child(table)
 	_mat_nodes.append(table)
+	_live_table = LiveTable.new(self)         # the things painted on it answer a click and the battle
+	table.add_child(_live_table)
 
 	for side in 4:
 		for lane in LANES:
@@ -4992,6 +4996,7 @@ func play(ev: Dictionary) -> void:
 				UI.burst(world, v.target_pos + Vector2(0, 80), Color(0.85, 0.75, 0.55), 18, 260.0, 7.0)
 			UI.sfx("place")
 			shake_screen(0.22)
+			_live_table.card_played(ev)
 			_say(ev["p"], "building" if ev.get("kind", "") == "building" else "creature", 0.35)
 			await _wait(0.34)
 		"leave":
@@ -5031,6 +5036,7 @@ func play(ev: Dictionary) -> void:
 			_shake_panel(ui["panel"])
 			shake_screen(0.25 + amount * 0.05)
 			UI.sfx("big_hit" if amount >= 4 else "hit")
+			_live_table.hero_hit(_panel_key(ev["p"]) == "bottom", amount)
 			if amount >= 2:
 				_say(ev["p"], "hurt", 0.4 if amount < 4 else 0.7)
 			_update_hud()
