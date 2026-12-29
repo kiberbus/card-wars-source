@@ -52,6 +52,9 @@ const Watch = preload("res://scripts/ui/main/watch.gd")
 const FriendCast = preload("res://scripts/ui/main/friend_cast.gd")
 const Ranked = preload("res://scripts/ui/main/ranked.gd")
 const SandboxStart = preload("res://scripts/ui/main/sandbox_start.gd")
+const NyRoom = preload("res://scripts/ui/main/ny_room.gd")
+const House = preload("res://scripts/ui/house/house.gd")
+const HouseColors = preload("res://scripts/ui/house/house_colors.gd")
 const Social = preload("res://scripts/net/social.gd")
 const SocialPanel = preload("res://scripts/ui/social_panel.gd")
 const RUN_COLOR := Color(0.86, 0.32, 0.62)
@@ -192,6 +195,8 @@ var watch := Watch.new(self)
 var friend_cast := FriendCast.new(self)     # our match for friends who watch it (the eye on our row)
 var ranked := Ranked.new(self)
 var sandbox_start := SandboxStart.new(self)
+var ny_room := NyRoom.new(self)             # «Ёлка», the New Year room
+var house := House.new(self)                # «Дом Финна и Джейка»: the way to the menu, before it
 
 
 ## The version as players see it: in the menu, in bug reports and in saved games.
@@ -304,6 +309,7 @@ func _ready() -> void:
 	show_title()
 	get_window().files_dropped.connect(func(files: PackedStringArray):
 		if not files.is_empty():
+			house.close()
 			open_file(files[0]))
 	_open_launch_file.call_deferred()
 	_register_file_types.call_deferred()
@@ -316,6 +322,12 @@ func _ready() -> void:
 	updater.check.call_deferred()
 	account.verify.call_deferred(get_tree())
 	_warm_up.call_deferred()
+	if OS.get_cmdline_user_args().has("--ny-demo"):
+		ny_room.open.call_deferred(true, true)
+	if House.wanted(self):
+		house.open()
+	# a call into a game comes first: the house lets it through
+	social.invited.connect(func(_d): house.close())
 
 
 ## What the first game and the hero selection need starts reading in background threads
@@ -531,6 +543,7 @@ func show_title() -> void:
 	var play := WoodUI.button("Играть", WoodUI.GO, 40 if phone_layout else 46, Vector2(bw, 74.0 if phone_layout else 100.0))
 	play.pressed.connect(show_play_menu)
 	buttons.add_child(play)
+	buttons.add_child(_tree_moved(bw))
 	var builder := WoodUI.button("Конструктор колод", WoodUI.BLUE, 30, Vector2(bw, bh))
 	builder.pressed.connect(func(): show_deck_builder(""))
 	buttons.add_child(builder)
@@ -546,6 +559,7 @@ func show_title() -> void:
 	version.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	version.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	title_root.add_child(version)
+	title_root.add_child(_house_arrow())
 	# The bottom left corner: our Discord over the report button.
 	var corner := VBoxContainer.new()
 	corner.add_theme_constant_override("separation", 10)
@@ -562,6 +576,51 @@ func show_title() -> void:
 	_fit_title_column.call_deferred()
 	_offer_update.call_deferred()
 	_warn_folder.call_deferred()
+
+
+## Where the button of the New Year room was: a board that says the tree is in the house now (house_tree.gd). Not a button.
+func _tree_moved(wide: float) -> Control:
+	const BOARD := preload("res://assets/ny/sign.png")
+	const PART := Rect2(14, 10, 794, 164)
+	var c := Control.new()
+	c.name = "TreeMoved"
+	c.custom_minimum_size = Vector2(wide, wide * PART.size.y / PART.size.x)
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	c.draw.connect(func():
+		var k := c.size.x / PART.size.x
+		c.draw_texture_rect_region(BOARD, Rect2(Vector2.ZERO, PART.size * k), PART)
+		var lines := ["Новогодняя ёлка переехала", "в дом Финна и Джейка"]
+		for i in 2:
+			var fs := roundi(42 * k)
+			var x := (c.size.x - WoodUI.BOLD.get_string_size(lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x) * 0.5
+			var at := Vector2(x, (89.0 + i * 45.0) * k)
+			c.draw_string_outline(WoodUI.BOLD, at + Vector2(0, 2), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, roundi(12 * k), Color(0.16, 0.07, 0.03))
+			c.draw_string(WoodUI.BOLD, at, lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, WoodUI.GOLD))
+	return c
+
+
+## The arrow at the left edge: back out of BMO into the tree house (house.gd).
+func _house_arrow() -> Button:
+	var b := WoodUI.button("", WoodUI.BACK, 30, Vector2(76, 76))
+	b.name = "HouseArrow"
+	b.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT, Control.PRESET_MODE_MINSIZE, 8)
+	b.grow_vertical = Control.GROW_DIRECTION_BOTH
+	var icon := Control.new()
+	icon.set_anchors_preset(Control.PRESET_FULL_RECT)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.draw.connect(func():
+		var u := minf(icon.size.x, icon.size.y) / 76.0
+		var c := icon.size * 0.5
+		var line := PackedVector2Array([c + Vector2(7, -17) * u, c + Vector2(-11, 0) * u, c + Vector2(7, 17) * u])
+		for pen in [[15.0, WoodUI.INK], [8.0, WoodUI.PAPER]]:
+			icon.draw_polyline(line, pen[1], pen[0] * u, true)
+			for p in line:
+				icon.draw_circle(p, pen[0] * u * 0.5, pen[1]))
+	icon.resized.connect(icon.queue_redraw)
+	b.add_child(icon)
+	b.pressed.connect(func(): house.open(true))
+	return b
 
 
 ## The menu takes the part of the screen nothing hides (the cutout of a phone, the edges).
@@ -826,6 +885,14 @@ func show_settings() -> void:
 		_save_setting("ui", "winter", Winter.on)
 		winter.text = _winter_text())
 	left.add_child(winter)
+	var tree := WoodUI.button(_house_text(), UI.PURPLE, 24, bsize)
+	tree.pressed.connect(func():
+		_save_setting("ui", "skip_house", not bool(_load_setting("ui", "skip_house", false)))
+		tree.text = _house_text())
+	left.add_child(tree)
+	var legs := WoodUI.button("Цвет ножек", UI.PURPLE, 24, bsize)
+	legs.pressed.connect(func(): HouseColors.open(self))
+	left.add_child(legs)
 	var backs := WoodUI.button("Рубашка карт", UI.PURPLE, 24, bsize)
 	backs.pressed.connect(_pick_card_back)
 	left.add_child(backs)
@@ -1171,6 +1238,11 @@ func _set_phone_look(phone: bool) -> void:
 
 func _winter_text() -> String:
 	return "Новый год: " + ("вкл" if Winter.on else "выкл")
+
+
+## «Дом Финна и Джейка» before the menu; the arrow in the menu leads there anyway.
+func _house_text() -> String:
+	return "Дом при запуске: " + ("пропускать" if bool(_load_setting("ui", "skip_house", false)) else "да")
 
 
 func _foil_text() -> String:
@@ -2493,11 +2565,16 @@ func _open_replay_file(path: String) -> void:
 	start_replay(data)
 
 
+## A deck or a replay file in the command line.
+func is_launch_file(arg: String) -> bool:
+	var ext := arg.get_extension().to_lower()
+	return (ext == CustomDecks.EXT or ext == Replay.EXT) and FileAccess.file_exists(arg)
+
+
 ## The game was started by a double click on a deck or replay file.
 func _open_launch_file() -> void:
 	for arg: String in OS.get_cmdline_args():
-		var ext := arg.get_extension().to_lower()
-		if (ext == CustomDecks.EXT or ext == Replay.EXT) and FileAccess.file_exists(arg):
+		if is_launch_file(arg):
 			open_file(arg)
 			return
 
