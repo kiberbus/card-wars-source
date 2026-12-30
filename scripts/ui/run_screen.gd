@@ -112,7 +112,9 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var dim := ColorRect.new()
 	dim.color = Color(0.07, 0.04, 0.02, 0.5)
-	dim.size = size
+	# Also past the stage: on a long phone the menu's background showed as light strips at the sides.
+	dim.position = -size
+	dim.size = size * 3.0
 	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(dim)
 	var title := WoodUI.label_fixed("БЕСКОНЕЧНЫЙ ПОЕЗД", 76, GOLD, 18)
@@ -1493,7 +1495,7 @@ func _open_stats() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(root)
 	_popup = root
-	root.add_child(WoodUI.table())
+	root.add_child(_wood())
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 60)
 	var left := VBoxContainer.new()
@@ -1610,13 +1612,21 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## The table of a page: also over the sides of a screen longer than the stage.
+static func _wood() -> Control:
+	var t := WoodUI.table()
+	t.offset_left = -960.0
+	t.offset_right = 960.0
+	return t
+
+
 ## The page of the hero's items and curses (also over a fight of the run, main.gd).
 func items_page(on_close: Callable) -> Control:
 	var root := Control.new()
 	root.size = Vector2(1920, 1080)
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	root.set_meta("items", true)
-	root.add_child(WoodUI.table())
+	root.add_child(_wood())
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 14)
 	v.position = Vector2(110, 30)
@@ -1626,7 +1636,7 @@ func items_page(on_close: Callable) -> Control:
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(t)
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(1700, 860)
+	scroll.custom_minimum_size = Vector2(1700, 780 if Phone.active else 860)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(scroll)
 	var content := VBoxContainer.new()
@@ -1673,7 +1683,7 @@ func _popup_page(title: String) -> VBoxContainer:
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(root)
 	_popup = root
-	root.add_child(WoodUI.table())
+	root.add_child(_wood())
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 14)
 	v.position = Vector2(110, 30)
@@ -1691,7 +1701,7 @@ func _open_deck(mode: String) -> void:
 	var title: String = {"remove": "Какую карту выкинуть?", "upgrade": "Какую карту улучшить?"}.get(mode, "Колода · %d" % run.deck_size())
 	var v := _popup_page(title)
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(1700, 860)
+	scroll.custom_minimum_size = Vector2(1700, 780 if Phone.active else 860)     # a phone's button is higher
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(scroll)
 	var grid := GridContainer.new()

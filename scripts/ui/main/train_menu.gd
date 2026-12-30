@@ -14,10 +14,17 @@ const RunScreen = preload("res://scripts/ui/run_screen.gd")
 const DailyBoard = preload("res://scripts/net/daily_board.gd")
 const DailyScreen = preload("res://scripts/ui/daily_screen.gd")
 const FitCenter = preload("res://scripts/ui/fit_center.gd")
+const Phone = preload("res://scripts/ui/phone.gd")
+const Parts = preload("res://scripts/ui/main/draft_parts.gd")
+const TrainParts = preload("res://scripts/ui/main/train_parts.gd")
+const AlltimeScreen = preload("res://scripts/ui/train_alltime_screen.gd")
 
 const PROOF_PATH := "user://daily_proof.gz"
+const BEST_SEND_MS := 20000      # a growing record goes to the server at most this often (its whole journal goes)
 
 var m: Main
+var _best_sent_at := -BEST_SEND_MS     # Time.get_ticks_msec of the last record sent in the middle of a run
+var _best_waiting := false             # a record is kept here and not sent yet (sent too lately)
 
 
 func _init(main: Main) -> void:
@@ -25,45 +32,193 @@ func _init(main: Main) -> void:
 
 
 ## The roguelike: the menu of the train. The saved run goes on, or a new one starts with the
-## hero picked; the train of the day is the same for everybody, once a day.
+## hero picked; the train of the day is the same for everybody, once a day. The train goes by in the
+## window, the ways to ride it lie before it as tickets (train_parts.gd).
 func open_run() -> void:
 	m._close_play_menu()
 	var saved = TrainRun.new()
 	var has_run: bool = saved.restore()
 	var state := _daily_state()
-	var root := m._message_overlay("Бесконечный поезд", "")
-	(root.get_meta("text") as Label).visible = false
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
-	root.get_meta("box").add_child(v)
-	var go := WoodUI.button("Продолжить забег" if has_run else "Новый забег", Main.RUN_COLOR, 34, Vector2(520, 76))
-	go.pressed.connect(func():
-		m._close_overlay(root)
+	var ph := Phone.active
+	var date := TrainRun.daily_date()
+	var best := int(m._load_setting("run", "best", 0))
+	var root := m._overlay_root(Color(0.03, 0.02, 0.07, 0.8))
+	var win := Control.new()
+	win.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(win)
+	var bg := Parts.Ground.new()
+	bg.sides([TrainParts.NIGHT])
+	win.add_child(bg)
+	var scene := TrainParts.ride()
+	win.add_child(scene)
+	var going := [false]
+	var tickets: Array = []
+	# A stack of tickets: a press tears the top one off, then its window opens.
+	var add := func(game: String, face: TrainParts.Face, what: Callable) -> TrainParts.Ticket:
+		face.no = int(m._load_setting("train", "no_" + face.kind, 1))
+		var t := TrainParts.Ticket.new(face)
+		t.turn = tickets.size()
+		t.set_meta("game", game)
+		t.pressed.connect(func():
+			if going[0]:
+				return
+			going[0] = true
+			# The ticket that lies on top now: the one of yesterday tears off by itself and is freed.
+			var top: TrainParts.Face = t.shown.face
+			m._save_setting("train", "no_" + top.kind, top.no + 1)
+			root.create_tween().tween_callback(func():
+				m._close_overlay(root)
+				what.call()).set_delay(maxf(t.tear(), 0.3)))
+		win.add_child(t)
+		tickets.append(t)
+		return t
+	# The run that goes on; or the one that is over, its ticket used; or a clean ticket.
+	var last := String(m._load_setting("run", "last_hero", ""))
+	var used := not has_run and last != "" and CardDB.has_hero_card(last)
+	var run_f := _run_face(best)
+	if has_run:
+		run_f.title = "Продолжить забег"
+		run_f.sub = String(CardDB.hero_card(saved.hero_card)["name"])
+		run_f.heroes = [saved.hero_card]
+		run_f.unknown = false
+		run_f.cells = [["вагон", str(saved.passed + 1)], ["здоровье", str(saved.hp)]] + run_f.cells.slice(2)
+	elif used:
+		run_f.title = "Забег завершён"
+		run_f.sub = String(CardDB.hero_card(last)["name"])
+		run_f.heroes = [last]
+		run_f.unknown = false
+		run_f.color = Color("#8a9a72")
+		run_f.stamp = TrainParts.wagons_text(int(m._load_setting("run", "last_passed", 0)))
+		run_f.cells = [["нажми", "новый забег"]] + run_f.cells.slice(2)
+	var run_t: TrainParts.Ticket = add.call("Продолжить забег" if has_run else "Новый забег", run_f, func():
 		if has_run:
 			saved.note_load()
 			m.run = saved
 			show_run()
 		else:
+			if used:                     # its ticket is torn off: a clean one next time
+				m._save_setting("run", "last_hero", "")
 			m.show_hero_select("run"))
-	v.add_child(go)
-	var day_text: String = {"new": "Поезд дня · %s" % CardDB.hero(TrainRun.daily_deck(TrainRun.daily_date()))["name"],
-		"continue": "Продолжить поезд дня", "done": "Поезд дня сыгран"}[state]
-	var day := WoodUI.button(day_text, UI.ORANGE, 32, Vector2(520, 70))
-	day.disabled = state == "done"
-	day.pressed.connect(func():
-		m._close_overlay(root)
-		start_daily())
-	v.add_child(day)
-	var board := WoodUI.button("Таблица дня", UI.BLUE, 32, Vector2(520, 70))
-	board.pressed.connect(func():
-		m._close_overlay(root)
-		show_daily_board())
-	v.add_child(board)
-	var back := WoodUI.button("Назад", UI.PURPLE, 30, Vector2(520, 64))
+	if used:
+		var clean := _run_face(best)
+		clean.no = run_f.no + 1
+		run_t.lay(clean)
+	run_t.mouse_entered.connect(func(): scene.hot = true)
+	run_t.mouse_exited.connect(func(): scene.hot = false)
+	var day_text: String = {"new": "Поезд дня", "continue": "Продолжить поезд дня", "done": "Поезд дня сыгран"}[state]
+	var seen := String(m._load_setting("train", "day_seen", ""))
+	if seen == "":
+		seen = Time.get_date_string_from_unix_time(int(Time.get_unix_time_from_system()) - 86400)
+	var new_day := seen != date
+	var day_f := _day_face(date, state)
+	var day: TrainParts.Ticket = add.call(day_text, _day_face(seen, "old") if new_day else day_f, start_daily)
+	if state == "done":
+		day.disabled = true
+		day.mouse_default_cursor_shape = Control.CURSOR_ARROW
+	if new_day:
+		# The ticket of the last day comes off and today's one is under it.
+		m._save_setting("train", "day_seen", date)
+		day_f.no = int(m._load_setting("train", "no_day", 1)) + 1
+		m._save_setting("train", "no_day", day_f.no)
+		day.lay(day_f)
+		day.create_tween().tween_callback(day.tear).set_delay(0.95)
+	var table_f := TrainParts.Face.new()
+	table_f.kind = "table"
+	table_f.color = Color("#3f8fe8")
+	table_f.title = "Таблица дня"
+	table_f.heroes = ["fionna", "lemongrab", "magic_man"]
+	var table: TrainParts.Ticket = add.call("Таблица дня", table_f, show_daily_board)
+	var crown_f := TrainParts.Face.new()
+	crown_f.kind = "crown"
+	crown_f.color = Color("#9a5fe0")
+	crown_f.title = "Рекорды за всё время"
+	crown_f.heroes = ["prismo"]
+	var records: TrainParts.Ticket = add.call("Рекорды за всё время", crown_f, show_alltime_board)
+	var title := WoodUI.title_tag("Бесконечный поезд", 26 if ph else 38)
+	win.add_child(title)
+	var back := WoodUI.button("Назад", WoodUI.BACK, 20 if ph else 28, Vector2(160, 58), false)
 	back.pressed.connect(func():
 		m._close_overlay(root)
 		m._back_to_play())
-	v.add_child(back)
+	win.add_child(back)
+	var place := func():
+		var safe := FitCenter.safe_rect(m, 5.0 if ph else 16.0)
+		var sz := safe.size if ph else Vector2(1500, 900)
+		win.size = sz
+		win.pivot_offset = sz * 0.5
+		win.scale = Vector2.ONE * minf(1.0, minf(safe.size.x / sz.x, safe.size.y / sz.y))
+		win.position = (safe.get_center() - sz * 0.5).floor()
+		bg.size = sz
+		title.reset_size()
+		var pad := 10.0 if ph else 26.0
+		var gap := 8.0 if ph else 20.0
+		var y := sz.y * 0.52 if ph else 478.0          # where the tickets begin, a little over the picture
+		var end := sz.y - pad if ph else sz.y - 108.0
+		TrainParts.put(scene, pad, pad, sz.x - pad * 2.0, y - pad + (20.0 if ph else 34.0))
+		var w := sz.x - pad * 2.0 - gap * 2.0
+		var parts: Array = [w * 0.41, w * 0.34, w * 0.25]
+		TrainParts.put(run_t, pad, y, parts[0], end - y)
+		TrainParts.put(day, pad + parts[0] + gap, y, parts[1], end - y)
+		var half := (end - y - gap) * 0.5
+		TrainParts.put(table, sz.x - pad - parts[2], y, parts[2], half)
+		TrainParts.put(records, sz.x - pad - parts[2], y + half + gap, parts[2], half)
+		if ph:
+			title.position = Vector2((sz.x - title.size.x) * 0.5, pad + 6.0).floor()
+			TrainParts.put(back, pad + 6.0, pad + 6.0, 150.0, 58.0)
+		else:
+			title.position = Vector2((sz.x - title.size.x) * 0.5, -16.0).floor()
+			TrainParts.put(back, sz.x * 0.5 - 120.0, sz.y - 92.0, 240.0, 72.0)
+	place.call()
+	root.resized.connect(place)
+	var k := win.scale
+	win.scale = k * 0.93
+	win.create_tween().tween_property(win, "scale", k, 0.26).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	# The tickets are dealt one after another.
+	var i := 0
+	for t: Control in [run_t, day, table, records]:
+		t.modulate.a = 0.0
+		var tw := t.create_tween()
+		tw.tween_interval(0.1 + 0.07 * i)
+		tw.tween_property(t, "modulate:a", 1.0, 0.16)
+		i += 1
+
+
+## A clean ticket of an ordinary run: nobody knows yet who rides.
+func _run_face(best: int) -> TrainParts.Face:
+	var f := TrainParts.Face.new()
+	f.kind = "run"
+	f.color = Color("#46b85a")
+	f.title = "Новый забег"
+	f.sub = "Выбери героя и поезжай"
+	f.heroes = ["finn"]
+	f.unknown = true
+	f.cells = [["откуда", "1"], ["куда", "∞"]]
+	if best > 0:
+		f.cells.append(["рекорд", str(best)])
+	return f
+
+
+## The ticket of the train of a day. `state`: as _daily_state(), "old": a day that is over.
+func _day_face(date: String, state: String) -> TrainParts.Face:
+	var hero := TrainRun.daily_deck(date)
+	var f := TrainParts.Face.new()
+	f.kind = "day"
+	var c := CardDB.hero_color(hero)
+	f.color = Color.from_hsv(c.h, clampf(c.s, 0.5, 0.8), 0.9) if c.s > 0.12 else Color("#ef8a3a")
+	f.title = "Продолжить" if state == "continue" else "Поезд дня"
+	f.sub = String(CardDB.hero(hero)["name"])
+	f.heroes = [hero]
+	f.day = int(date.get_slice("-", 2))
+	f.year = date.get_slice("-", 0)
+	f.month = TrainParts.MONTHS[clampi(int(date.get_slice("-", 1)) - 1, 0, 11)]
+	f.cells = [["попытка", "одна"]]
+	if state == "continue":
+		f.cells = [["поезд дня", "в пути"]]
+	elif state == "done":
+		f.cells = [["новый билет", "завтра"]]
+	if state in ["done", "old"] and str(m._load_setting("daily", "done", "")) == date:
+		f.stamp = TrainParts.wagons_text(int(m._load_setting("daily", "score", 0)))
+	return f
 
 
 ## "new": not played today, "continue": a train of today is going on, "done": played (or its
@@ -99,18 +254,35 @@ func start_daily() -> void:
 
 ## The table of the day over the game.
 func show_daily_board() -> void:
-	var root := m._overlay_root(Color(0.03, 0.02, 0.07, 1.0))
-	root.add_child(WoodUI.table())
+	var root := m._overlay_root(Color(0.03, 0.02, 0.07, 0.8))
 	var center := FitCenter.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(center)
 	var screen = DailyScreen.new()
 	screen.setup(m.net.relay_url, TrainRun.daily_date(), m.account, _send_pending)
 	center.add_child(screen)
-	screen.closed.connect(func(): m._close_overlay(root))
+	screen.closed.connect(func():
+		m._close_overlay(root)
+		if m.run_screen == null or not is_instance_valid(m.run_screen):     # opened from the menu of the train
+			open_run())
 	screen.login_requested.connect(func():
 		m._close_overlay(root)
 		m.show_login(show_daily_board))
+
+
+## «Рекорды за всё время»: the best run of every player (train_alltime_screen.gd), over the game.
+## `-- --mock-train-board` on the command line fills it with made-up rows (until the server has it).
+func show_alltime_board() -> void:
+	var root := m._overlay_root(Color(0.03, 0.02, 0.07, 0.8))
+	var center := FitCenter.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(center)
+	var screen = AlltimeScreen.new()
+	screen.setup(m.net.relay_url, m.account, "--mock-train-board" in OS.get_cmdline_user_args())
+	center.add_child(screen)
+	screen.closed.connect(func():
+		m._close_overlay(root)
+		open_run())
 
 
 ## A train of the day is over (lost or given up): its result is kept, sent to the table
@@ -181,6 +353,9 @@ func _run_hero() -> String:
 
 
 func start_run(pick: String, difficulty := 0) -> void:
+	# The record before this run: the end screen shows «Новый рекорд!» against it, though the record
+	# itself already went up wagon by wagon (_on_wagon_passed).
+	m._save_setting("run", "best_before", int(m._load_setting("run", "best", 0)))
 	m.run = TrainRun.new()
 	m.run.start(pick, -1, "", difficulty)
 	show_run()
@@ -193,46 +368,6 @@ func _run_open() -> int:
 
 func _run_level() -> int:
 	return clampi(int(m._load_setting("run", "level", 0)), 0, _run_open())
-
-
-## "Сложность 3" with arrows over the open levels, and the penalty that level adds under it.
-func _difficulty_picker(width := 430) -> Control:
-	var box := HBoxContainer.new()
-	box.add_theme_constant_override("separation", 8)
-	var prev := WoodUI.button("◀", WoodUI.BLUE, 24, Vector2(56, 56))
-	var next := WoodUI.button("▶", WoodUI.BLUE, 24, Vector2(56, 56))
-	var text := VBoxContainer.new()
-	text.add_theme_constant_override("separation", 0)
-	text.custom_minimum_size = Vector2(width, 0)
-	text.mouse_filter = Control.MOUSE_FILTER_STOP
-	var name_l := WoodUI.text("", 30, RunScreen.GOLD, true, 8)
-	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var penalty_l := WoodUI.text("", 22, WoodUI.PAPER, false, 5)
-	penalty_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	penalty_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	penalty_l.custom_minimum_size = Vector2(width, 56)
-	for l: Label in [name_l, penalty_l]:
-		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		text.add_child(l)
-	var refresh := func():
-		var lv := _run_level()
-		name_l.text = "Сложность %d" % lv
-		penalty_l.text = TrainRun.difficulty_text(lv) if lv > 0 else "Без штрафов"
-		text.tooltip_text = "
-".join(TrainRun.difficulty_lines(lv))
-		prev.disabled = lv <= 0
-		next.disabled = lv >= _run_open()
-	for dir in [-1, 1]:
-		var step: int = dir
-		(prev if dir < 0 else next).pressed.connect(func():
-			m._save_setting("run", "level", clampi(_run_level() + step, 0, _run_open()))
-			UI.sfx("select")
-			refresh.call())
-	box.add_child(prev)
-	box.add_child(text)
-	box.add_child(next)
-	refresh.call()
-	return box
 
 
 ## The records of the ordinary runs: the best of all, of the run's deck, of the run's difficulty, and
@@ -257,6 +392,9 @@ func show_run(prev := {}) -> void:
 		m.show_hero_select("run"))
 	m.run_screen.exit_requested.connect(m.show_title)
 	m.run_screen.board_requested.connect(show_daily_board)
+	if not m.run.wagon_passed.is_connected(_on_wagon_passed):
+		m.run.wagon_passed.connect(_on_wagon_passed)
+	_send_waiting_best()
 	# The networks of the enemies behind the doors read while the player chooses one.
 	for door: Dictionary in m.run.doors:
 		if door.has("level") and door.has("enemy"):
@@ -364,6 +502,44 @@ func _on_run_fight_over(winner: int) -> void:
 	root.get_meta("box").add_child(b)
 
 
+## A wagon of an ordinary run is passed: above the old record, the record goes up at once (the game
+## settings, so the screens show it) and to the server with the run's journal, which it plays again up
+## to this wagon (run_check.gd takes an ordinary run that is not over). So a player of a very long run is
+## in the profile and the tables now, not when the run ends. A new run starts from 0 and changes nothing
+## until it passes the old record. The train of the day has its own table: it counts at its end.
+# TODO(server): the record now goes to the server in the middle of a run (s_best with the journal so far),
+# and run_check.gd takes an ordinary run that is not over ("ongoing": true). To decide on the server side:
+#   - the relay must take such an s_best: if it checks that the run is over by itself, that check has to go;
+#   - every s_best plays the whole run again from its first wagon (~0.3 s a wagon in tests/run_check_test.gd,
+#     so a run of 2500 wagons is ~10-15 min a check, one check at a time), and a long run sends one at most
+#     every BEST_SEND_MS: the server may need a rarer sending, a queue limit per player, or a check that goes
+#     on from the last checked wagon instead of from the start;
+#   - the journal of 2500 wagons is ~6 MB (~1.3 MB packed): under JOURNAL_MAX of tools/run_check.gd (32 MB),
+#     the relay's own limit for s_best may be lower;
+#   - a run begun before the journal was kept has no "start" line: its check fails, the record stays the
+#     server's old one (a hand fix or a rule for such runs).
+func _on_wagon_passed() -> void:
+	if m.run == null or m.run.daily != "" or m.run.phase == "over":
+		return
+	if m.run.passed <= int(m._load_setting("run", "best", 0)):
+		return
+	m._save_setting("run", "best", m.run.passed)
+	_best_waiting = true
+	_send_waiting_best()
+
+
+## The record kept by _on_wagon_passed goes to the server, unless one went less than BEST_SEND_MS ago
+## (then the next wagon, the run screen or the end of the run sends it).
+func _send_waiting_best() -> void:
+	if not _best_waiting or m.run == null or m.run.daily != "":
+		return
+	if Time.get_ticks_msec() - _best_sent_at < BEST_SEND_MS:
+		return
+	_best_waiting = false
+	_best_sent_at = Time.get_ticks_msec()
+	m.social.report_best(m.run.passed, m.run.packed_journal())
+
+
 ## A beaten locomotive opens the next difficulty. Returns the level that is open now and was not
 ## before, 0 when there is none.
 func _run_unlock() -> int:
@@ -380,10 +556,14 @@ func _run_over(by_fight := false) -> void:
 		_daily_over(by_fight)
 		return
 	var prev := _run_records()
+	# The record went up wagon by wagon: the end compares with the one before the run.
+	prev["best"] = mini(prev["best"], int(m._load_setting("run", "best_before", prev["best"])))
 	for rec: Array in [["run", "best", "best"], ["run_deck", m.run.deck_id, "deck"], ["run_level", str(m.run.difficulty), "level"]]:
 		if m.run.passed > int(prev[rec[2]]):
 			m._save_setting(rec[0], rec[1], m.run.passed)
 	_run_unlock()
+	m._save_setting("run", "last_hero", m.run.hero_card)     # the used ticket of the menu (open_run)
+	m._save_setting("run", "last_passed", m.run.passed)
 	m.run.lose(by_fight)
 	# A new record goes to the server with the run's journal: the server plays it again (social.gd).
 	if m.run.passed > int(prev["best"]):
